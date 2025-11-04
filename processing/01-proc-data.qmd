@@ -1,0 +1,936 @@
+---
+title: "Data preparation"
+subtitle: "Market justice preferences for education and healthcare in Chile with ISSP (1999-2019)"
+author: "Andreas Laffert, Research assistant"
+date: today
+lang: en
+fontsize: 12pt
+format:
+  html:
+    toc: true
+    toc-location: right
+    toc-depth: 2
+    toc-expand: 2
+    toc-title: Contents
+    number-sections: true
+    number-depth: 3
+    theme:
+      - cosmo
+      - edumer_html.scss
+    code-link: true
+    title-block-banner: true
+  pdf:
+    number-sections: true
+    number-depth: 3
+editor_options: 
+  chunk_output_type: console
+---
+
+# Presentation
+
+This document contains the data-preparation code for the paper **“Market Justice Preferences for Education and Healthcare in Chile using the ISSP (1999–2019).”** The analytic dataset pools the 1999, 2009, and 2019 waves of the [**International Social Survey Programme (ISSP) – Social Inequality Module**](https://www.gesis.org/en/issp/data-and-documentation/social-inequality), administered in Chile as part of the [**Centro de Estudios Públicos (CEP) Public Opinion Survey**](https://www.cepchile.cl/opinion-publica/encuesta-cep/).
+
+Fieldwork for the Chilean ISSP Social Inequality modules took place as follows: the 1999 module was fielded in **March–April 2000**, the 2009 module in **May–June 2009**, and the 2019 module in **May 2019**.
+
+Since **1998**, CEP has served as Chile’s national representative in the ISSP collaboration. The resulting dataset therefore combines ISSP Social Inequality items with additional CEP survey variables, enabling harmonized longitudinal analysis of market-justice preferences in education and healthcare over time.
+
+
+```{r}
+#| label: set
+#| echo: false
+#| message: false
+#| warning: false
+
+library(knitr)
+knitr::opts_chunk$set(echo = TRUE, include = TRUE, warning = FALSE, message = FALSE)
+
+table_format <- if(is_html_output()) {
+  "html"
+} else if(is_latex_output()) {
+  "latex"
+}
+table_format2 <- if(is_html_output()) {
+  T
+} else if(is_latex_output()) {
+  F
+}
+
+options(kableExtra.html.bsTable = T)
+options(knitr.kable.NA = "")
+```
+
+
+# Libraries
+
+```{r}
+#| label: packages
+#| include: true
+
+if (! require("pacman")) install.packages("pacman")
+
+pacman::p_load(tidyverse,
+               car,
+               sjmisc, 
+               here,
+               sjlabelled,
+               SciViews,
+               naniar,
+               haven)
+
+
+options(scipen=999)
+rm(list = ls())
+```
+
+# Data
+
+```{r}
+#| label: data
+#| echo: true
+#| output: false
+
+issp99 <- read_dta(here("input/data/original/Encuesta CEP 39 Mar-Abr 2000.dta"))
+issp09 <- read_sav(here("input/data/original/Encuesta CEP 59 May-Jun 2009/Encuesta CEP 59 May-Jun 2009.sav"))
+issp19 <- read_dta(here("input/data/original/encuesta_cep83_jun2019/Encuesta CEP 83 May 2019 v1.dta"))
+```
+
+# Processing ISSP 1999
+
+## Select
+
+```{r}
+
+db_proc99 <- issp99 %>% 
+  select(year = v1, 
+         v3,
+         sex,
+         age,
+         marital,
+         educyrs,
+         degree,
+         rincome,
+         rincomer,
+         ess = v46,
+         nmerit_wealthy_fam = v4,
+         nmerit_contacts = v5,
+         merit_effort = v6,
+         merit_talent = v7,
+         just_educ = v40,
+         weight) %>% 
+  janitor::clean_names()
+
+```
+
+## Filter
+
+```{r}
+db_proc99 <- subset(db_proc99, v3 == 30)
+dim(db_proc99)
+```
+
+
+##  Recode and transform
+
+### Year
+
+```{r}
+frq(db_proc99$year)
+db_proc99$year <- as.numeric(db_proc99$year)
+frq(db_proc99$year)
+```
+
+### Sex
+```{r}
+frq(db_proc99$sex)
+db_proc99$sex <- set_na(db_proc99$sex, na = c(9), drop.levels = F)
+db_proc99 <- db_proc99 %>% 
+mutate(sex = if_else(sex == 1, 'Male', 'Female'),
+       sex = factor(sex, levels = c("Male", "Female")))
+frq(db_proc99$sex)
+```
+
+
+### Age
+```{r}
+summary(db_proc99$age)
+db_proc99$age <- set_na(db_proc99$age, na = c(98,99), drop.levels = F)
+db_proc99$age <- as.numeric(db_proc99$age)
+
+```
+
+
+### Marital status
+```{r}
+frq(db_proc99$marital)
+db_proc99$marital <- set_na(db_proc99$marital, na = c(9), drop.levels = F)
+db_proc99 <- db_proc99  %>% 
+  mutate(marital = if_else(marital == 1, "Married", "Not married"),
+         marital = factor(marital, levels = c("Married", "Not married"))
+) 
+frq(db_proc99$marital)
+```
+
+### Education
+```{r}
+# Eucation
+frq(db_proc99$educyrs) # We don't know if this is equal in every country; we use degree
+frq(db_proc99$degree)
+db_proc99$degree <- set_na(db_proc99$degree, na = c(8,9), drop.levels = F)
+db_proc99 <- db_proc99 %>% 
+  mutate(educ = case_when(degree %in% c(1,2) ~ "Incomplete primary or less",
+                            degree == 3 ~ "Complete primary",
+                            degree == 4 ~ "Incomplete secondary",
+                            degree == 5 ~ "Complete secondary",
+                            degree == 6 ~ "Incomplete university",
+                            degree == 7 ~ "Complete university",
+                            TRUE ~ NA_character_),
+           educ = factor(educ, 
+                           levels = c("Incomplete primary or less",
+                           "Complete primary",
+                           "Incomplete secondary",
+                           "Complete secondary",
+                           "Incomplete university",
+                           "Complete university")))
+
+db_proc99 <- db_proc99 %>% 
+  mutate(educ_dic = case_when(degree %in% c(1:6) ~ 'Less than universitary',
+                              degree == 7 ~ 'Universitary',
+                              TRUE ~ NA_character_),
+         educ_dic = factor(educ_dic, levels = c("Universitary", "Less than universitary")))
+frq(db_proc99$educ)
+frq(db_proc99$educ_dic)
+```
+
+
+### Income
+```{r}
+
+# Income continuous
+summary(db_proc99$rincome)
+db_proc99 <- db_proc99 %>%
+  mutate(
+    rincome = haven::zap_labels(rincome),
+    rincome = sjmisc::set_na(rincome, na = c(999997,999998,999999))
+  )
+
+# ntile function without NAs
+ntile_na <- function(x,n)
+{
+  notna <- !is.na(x)
+  out <- rep(NA_real_,length(x))
+  out[notna] <- ntile(x[notna],n)
+  return(out)
+}
+
+db_proc99 %>% 
+  mutate(decil = ntile_na(rincome, 10)) %>% 
+  frq(decil)
+
+# Income decil
+frq(db_proc99$rincomer) 
+db_proc99$rincomer <- set_na(db_proc99$rincomer, na = c(97,98,99), drop.levels = F) # there is a decil 0; those no income no labor force
+db_proc99$income_decil <- as.numeric(db_proc99$rincomer)
+frq(db_proc99$income_decil) 
+```
+
+### Subjective social status
+```{r}
+frq(db_proc99$ess)
+db_proc99$ess <- set_na(db_proc99$ess, na = c(97,98,99), drop.levels = F)
+db_proc99$ess <- as.numeric(db_proc99$ess)
+frq(db_proc99$ess)
+```
+
+### Meritocratic variables
+```{r}
+frq(db_proc99$merit_effort)
+frq(db_proc99$merit_talent)
+
+db_proc99 <- db_proc99 %>% 
+  mutate(
+    across(
+      .cols = c(merit_effort, merit_talent),
+      .fns = ~ set_na(., na = c(8,9), drop.levels = F)
+    )
+  ) # ok
+
+db_proc99$merit_effort <- sjmisc::rec(db_proc99$merit_effort,rec = "rev")
+db_proc99$merit_talent <- sjmisc::rec(db_proc99$merit_talent,rec = "rev")
+
+frq(db_proc99$merit_effort)
+frq(db_proc99$merit_talent)
+```
+
+### Non-meritocratic variables
+```{r}
+frq(db_proc99$nmerit_wealthy_fam)
+frq(db_proc99$nmerit_contacts)
+
+db_proc99 <- db_proc99 %>% 
+  mutate(
+    across(
+      .cols = c(nmerit_wealthy_fam, nmerit_contacts),
+      .fns = ~ set_na(., na = c(8,9), drop.levels = F)
+    )
+  ) # ok
+
+db_proc99$nmerit_wealthy_fam <- sjmisc::rec(db_proc99$nmerit_wealthy_fam,rec = "rev")
+db_proc99$nmerit_contacts <- sjmisc::rec(db_proc99$nmerit_contacts,rec = "rev")
+
+frq(db_proc99$nmerit_wealthy_fam)
+frq(db_proc99$nmerit_contacts)
+```
+
+### Market justice
+```{r}
+frq(db_proc99$just_educ)
+db_proc99$just_educ <- set_na(db_proc99$just_educ, na = c(8,9), drop.levels = F) 
+db_proc99$just_educ <- sjmisc::rec(db_proc99$just_educ,rec = "rev")
+frq(db_proc99$just_educ)
+
+```
+
+## Missing values
+
+```{r}
+#| collapse: false
+colSums(is.na(db_proc99))
+n_miss(db_proc99)
+prop_miss(db_proc99)*100
+miss_var_summary(db_proc99)
+vis_miss(db_proc99) + theme(axis.text.x = element_text(angle=80))
+```
+
+## Save
+
+```{r}
+db_proc99 <- db_proc99 %>% 
+  select(year, country, iso_country, sex, age, marital, educ, educ_dic, income_decil, ess, just_educ,  merit_effort, merit_talent, nmerit_wealthy_fam, nmerit_contacts, weight)
+
+save(db_proc99, file = here("input/data/proc/db_proc99.RData"))
+```
+
+# Processing ISSP 2009
+
+## Select
+
+```{r}
+db_proc09 <- issp09 %>% 
+  janitor::clean_names() %>% 
+  select(v5, 
+         sex,
+         age,
+         marital,
+         degree,
+         141:181,
+         ess = v44,
+         nmerit_wealthy_fam = v6, 
+         nmerit_educated_parents = v7, 
+         merit_ambition = v9, 
+         merit_effort = v10,
+         nmerit_contacts = v11,
+         nmerit_political_connection = v12,
+         nmerit_race = v14,
+         nmerit_gender = v16,
+         just_educ = v39,
+         weight
+         )
+
+```
+
+
+##  Recode and transform
+
+### Year
+
+```{r}
+db_proc09$year <- 2009
+db_proc09$year <- as.numeric(db_proc09$year)
+```
+
+### Country
+
+```{r}
+frq(db_proc09$v5)
+db_proc09$country <- NA
+db_proc09$country <- countrycode::countrycode(db_proc09$v5, 
+                                              origin = "iso3n", 
+                                              destination = "country.name")
+db_proc09$iso_country <- countrycode::countrycode(db_proc09$country, 
+                                                  origin = "country.name",
+                                                  destination = "iso3c")
+frq(db_proc09$country); frq(db_proc09$iso_country)
+
+```
+
+### Sex
+```{r}
+frq(db_proc09$sex)
+db_proc09$sex <- set_na(db_proc09$sex, na = c(9), drop.levels = F)
+db_proc09 <- db_proc09 %>% 
+  mutate(sex = if_else(sex == 1, 'Male', 'Female'),
+       sex = factor(sex, levels = c("Male", "Female")))
+frq(db_proc09$sex)
+```
+
+
+### Age
+```{r}
+summary(db_proc09$age)
+db_proc09$age <- set_na(db_proc09$age, na = c(99), drop.levels = F)
+db_proc09$age <- as.numeric(db_proc09$age)
+```
+
+
+### Marital status
+```{r}
+frq(db_proc09$marital)
+db_proc09$marital <- set_na(db_proc09$marital, na = c(9), drop.levels = F)
+db_proc09 <- db_proc09  %>% 
+  mutate(marital = if_else(marital == 1, "Married", "Not married"),
+         marital = factor(marital, levels = c("Married", "Not married"))
+) 
+frq(db_proc09$marital)
+```
+
+### Education
+```{r}
+frq(db_proc09$degree)
+db_proc09$degree <- set_na(db_proc09$degree, na = c(8,9), drop.levels = F)
+db_proc09 <- db_proc09 %>% 
+  mutate(educ = case_when(degree == 0 ~ "Incomplete primary or less",
+                            degree == 1 ~ "Complete primary",
+                            degree == 2 ~ "Incomplete secondary",
+                            degree == 3 ~ "Complete secondary",
+                            degree == 4 ~ "Incomplete university",
+                            degree == 5 ~ "Complete university",
+                            TRUE ~ NA_character_),
+           educ = factor(educ, 
+                           levels = c("Incomplete primary or less",
+                           "Complete primary",
+                           "Incomplete secondary",
+                           "Complete secondary",
+                           "Incomplete university",
+                           "Complete university")))
+
+
+db_proc09 <- db_proc09 %>% 
+  mutate(educ_dic = case_when(degree %in% c(0:4) ~ 'Less than universitary',
+                              degree == 5 ~ 'Universitary',
+                              TRUE ~ NA_character_),
+         educ_dic = factor(educ_dic, levels = c("Universitary", "Less than universitary")))
+frq(db_proc09$educ)
+frq(db_proc09$educ_dic)
+```
+
+
+### Income
+```{r}
+#frq(db_proc09$ar_rinc)
+#frq(db_proc09$at_rinc)
+#frq(db_proc09$au_rinc)
+#frq(db_proc09$be_rinc)
+#frq(db_proc09$bg_rinc)
+#frq(db_proc09$ch_rinc)
+#frq(db_proc09$cl_rinc)
+#frq(db_proc09$cn_rinc)
+#frq(db_proc09$cy_rinc)
+#frq(db_proc09$cz_rinc)
+#frq(db_proc09$de_rinc)
+#frq(db_proc09$dk_rinc)
+#frq(db_proc09$ee_rinc)
+#frq(db_proc09$es_rinc)
+#frq(db_proc09$fi_rinc)
+#frq(db_proc09$fr_rinc)
+#frq(db_proc09$gb_rinc)
+#frq(db_proc09$hr_rinc)
+#frq(db_proc09$hu_rinc)
+#frq(db_proc09$il_rinc)
+#frq(db_proc09$is_rinc)
+#frq(db_proc09$it_rinc)
+#frq(db_proc09$jp_rinc)
+#frq(db_proc09$kr_rinc)
+#frq(db_proc09$lt_rinc)
+#frq(db_proc09$lv_rinc)
+#frq(db_proc09$no_rinc)
+#frq(db_proc09$nz_rinc)
+#frq(db_proc09$ph_rinc)
+#frq(db_proc09$pl_rinc)
+#frq(db_proc09$pt_rinc)
+#frq(db_proc09$ru_rinc)
+#frq(db_proc09$se_rinc)
+#frq(db_proc09$si_rinc)
+#frq(db_proc09$sk_rinc)
+#frq(db_proc09$tr_rinc)
+#frq(db_proc09$tw_rinc)
+#frq(db_proc09$ua_rinc)
+#frq(db_proc09$us_rinc)
+#frq(db_proc09$ve_rinc)
+#frq(db_proc09$za_rinc)
+
+# ntile function without NAs
+ntile_zero_na <- function(x, n = 10) {
+  out   <- rep(NA_real_, length(x))
+  is_na <- is.na(x)
+  is0   <- !is_na & x == 0
+  pos   <- !is_na & x > 0
+  out[is0] <- 0
+  if (any(pos)) out[pos] <- ntile(x[pos], n)
+  out
+}
+
+db_proc09 <- db_proc09 %>% 
+ mutate_at(vars(6:46), ~ as.numeric(.)) %>% 
+  mutate_at(vars(6:46), funs(car::recode(. ,"999990 = NA; 999997 = NA; 999998 = NA; 999999 = NA; 
+                                              9999990 = NA; 9999997 = NA; 9999998 = NA; 9999999 = NA;
+                                              99999990 = NA; 99999997 = NA; 99999998 = NA; 99999999 = NA"))) %>% 
+  mutate(
+    income_personal = do.call(coalesce, across(6:46)),
+    income_decil    = ntile_zero_na(income_personal, 10)
+  )
+
+db_proc09 %>% 
+  mutate(n_non_na = rowSums(!is.na(pick(6:46)))) %>% 
+  count(n_non_na)
+frq(db_proc09$income_decil)
+
+```
+
+### Subjective social status
+```{r}
+frq(db_proc09$ess)
+db_proc09$ess <- set_na(db_proc09$ess, na = c(97,98,99), drop.levels = F)
+db_proc09$ess <- as.numeric(db_proc09$ess)
+frq(db_proc09$ess)
+```
+
+### Meritocratic variables
+```{r}
+frq(db_proc09$merit_effort)
+frq(db_proc09$merit_ambition)
+
+db_proc09 <- db_proc09 %>% 
+  mutate(
+    across(
+      .cols = c(merit_effort, merit_ambition),
+      .fns = ~ set_na(., na = c(8,9), drop.levels = F)
+    )
+  ) # ok
+
+db_proc09$merit_effort <- sjmisc::rec(db_proc09$merit_effort,rec = "rev")
+db_proc09$merit_ambition <- sjmisc::rec(db_proc09$merit_ambition,rec = "rev")
+
+frq(db_proc09$merit_effort)
+frq(db_proc09$merit_ambition)
+```
+
+### Non-meritocratic variables
+```{r}
+frq(db_proc09$nmerit_wealthy_fam)
+frq(db_proc09$nmerit_contacts)
+frq(db_proc09$nmerit_educated_parents)
+frq(db_proc09$nmerit_political_connection)
+frq(db_proc09$nmerit_race)
+frq(db_proc09$nmerit_gender)
+
+db_proc09 <- db_proc09 %>% 
+  mutate(
+    across(
+      .cols = c(nmerit_wealthy_fam, nmerit_contacts, nmerit_educated_parents,
+                nmerit_political_connection, nmerit_race, nmerit_gender),
+      .fns = ~ set_na(., na = c(8,9), drop.levels = F)
+    )
+  ) # ok
+
+db_proc09$nmerit_wealthy_fam <- sjmisc::rec(db_proc09$nmerit_wealthy_fam,rec = "rev")
+db_proc09$nmerit_contacts <- sjmisc::rec(db_proc09$nmerit_contacts,rec = "rev")
+db_proc09$nmerit_educated_parents <- sjmisc::rec(db_proc09$nmerit_educated_parents,rec = "rev")
+db_proc09$nmerit_political_connection <- sjmisc::rec(db_proc09$nmerit_political_connection,rec = "rev")
+db_proc09$nmerit_race <- sjmisc::rec(db_proc09$nmerit_race,rec = "rev")
+db_proc09$nmerit_gender <- sjmisc::rec(db_proc09$nmerit_gender,rec = "rev")
+
+frq(db_proc09$nmerit_wealthy_fam)
+frq(db_proc09$nmerit_contacts)
+frq(db_proc09$nmerit_educated_parents)
+frq(db_proc09$nmerit_political_connection)
+frq(db_proc09$nmerit_race)
+frq(db_proc09$nmerit_gender)
+
+```
+
+### Market justice in education
+```{r}
+frq(db_proc09$just_educ)
+db_proc09$just_educ <- set_na(db_proc09$just_educ, na = c(8,9), drop.levels = F) 
+db_proc09$just_educ <- sjmisc::rec(db_proc09$just_educ,rec = "rev")
+frq(db_proc09$just_educ)
+
+```
+
+## Missing values
+
+```{r}
+#| collapse: false
+
+db_proc09 <- db_proc09 %>% 
+  select(year, country, iso_country, sex, age, marital, educ, educ_dic, income_decil, ess, just_educ, merit_effort, merit_ambition, nmerit_wealthy_fam, nmerit_contacts, nmerit_educated_parents, nmerit_political_connection, nmerit_race, nmerit_gender, weight)
+
+colSums(is.na(db_proc09))
+n_miss(db_proc09)
+prop_miss(db_proc09)*100
+miss_var_summary(db_proc09)
+vis_miss(db_proc09, warn_large_data = F) + theme(axis.text.x = element_text(angle=80))
+```
+
+## Save
+
+```{r}
+save(db_proc09, file = here("input/data/proc/db_proc09.RData"))
+```
+
+# Processing ISSP 2019
+
+## Select
+
+```{r}
+db_proc19 <- issp19 %>% 
+  janitor::clean_names() %>% 
+  select(country, 
+         sex,
+         age,
+         marital,
+         degree,
+         258:286,
+         ess = topbot,
+         nmerit_wealthy_fam = v1, 
+         nmerit_educated_parents = v2, 
+         merit_effort = v4,
+         nmerit_contacts = v5,
+         nmerit_political_connection = v6,
+         nmerit_race = v8,
+         nmerit_gender = v10,
+         just_educ = v31,
+         weight
+         )
+
+```
+
+
+##  Recode and transform
+
+### Year
+
+```{r}
+db_proc19$year <- 2019
+db_proc19$year <- as.numeric(db_proc19$year)
+```
+
+### Country
+
+```{r}
+frq(db_proc19$country)
+db_proc19$country <- countrycode::countrycode(db_proc19$country, 
+                                              origin = "iso3n", 
+                                              destination = "country.name")
+db_proc19$iso_country <- countrycode::countrycode(db_proc19$country, 
+                                                  origin = "country.name",
+                                                  destination = "iso3c")
+frq(db_proc19$country); frq(db_proc19$iso_country)
+
+```
+
+### Sex
+```{r}
+frq(db_proc19$sex)
+db_proc19$sex <- set_na(db_proc19$sex, na = c(-9), drop.levels = F)
+db_proc19 <- db_proc19 %>% 
+  mutate(sex = if_else(sex == 1, 'Male', 'Female'),
+       sex = factor(sex, levels = c("Male", "Female")))
+frq(db_proc19$sex)
+```
+
+
+### Age
+```{r}
+summary(db_proc19$age)
+db_proc19$age <- set_na(db_proc19$age, na = c(-9), drop.levels = F)
+db_proc19$age <- as.numeric(db_proc19$age)
+```
+
+
+### Marital status
+```{r}
+frq(db_proc19$marital)
+db_proc19$marital <- set_na(db_proc19$marital, na = c(-9, -7), drop.levels = F)
+db_proc19 <- db_proc19  %>% 
+  mutate(marital = if_else(marital %in% c(1,2,3), "Married", "Not married"),
+         marital = factor(marital, levels = c("Married", "Not married"))
+) 
+frq(db_proc19$marital)
+```
+
+### Education
+```{r}
+frq(db_proc19$degree)
+db_proc19$degree <- set_na(db_proc19$degree, na = c(-9), drop.levels = F)
+db_proc19 <- db_proc19 %>% 
+  mutate(educ = case_when(degree == 0 ~ "Incomplete primary or less",
+                            degree == 1 ~ "Complete primary",
+                            degree == 2 ~ "Incomplete secondary",
+                            degree == 3 ~ "Complete secondary",
+                            degree == 4 ~ "Incomplete university",
+                            degree %in% c(5,6) ~ "Complete university",
+                            TRUE ~ NA_character_),
+           educ = factor(educ, 
+                           levels = c("Incomplete primary or less",
+                           "Complete primary",
+                           "Incomplete secondary",
+                           "Complete secondary",
+                           "Incomplete university",
+                           "Complete university")))
+
+db_proc19 <- db_proc19 %>% 
+  mutate(educ_dic = case_when(degree %in% c(0:4) ~ 'Less than universitary',
+                              degree %in% c(5:6) ~ 'Universitary',
+                              TRUE ~ NA_character_),
+         educ_dic = factor(educ_dic, levels = c("Universitary", "Less than universitary")))
+frq(db_proc19$educ)
+frq(db_proc19$educ_dic)
+```
+
+
+### Income
+```{r}
+#frq(db_proc19$at_rinc)
+#frq(db_proc19$au_rinc)
+#frq(db_proc19$bg_rinc)
+#frq(db_proc19$ch_rinc)
+#frq(db_proc19$cl_rinc)
+#frq(db_proc19$cz_rinc)
+#frq(db_proc19$de_rinc)
+#frq(db_proc19$dk_rinc)
+#frq(db_proc19$fi_rinc)
+#frq(db_proc19$fr_rinc)
+#frq(db_proc19$gb_rinc)
+#frq(db_proc19$hr_rinc)
+#frq(db_proc19$il_rinc)
+#frq(db_proc19$is_rinc)
+#frq(db_proc19$it_rinc)
+#frq(db_proc19$jp_rinc)
+#frq(db_proc19$lt_rinc)
+#frq(db_proc19$no_rinc)
+#frq(db_proc19$nz_rinc)
+#frq(db_proc19$ph_rinc)
+#frq(db_proc19$ru_rinc)
+#frq(db_proc19$se_rinc)
+#frq(db_proc19$si_rinc)
+#frq(db_proc19$sr_rinc)
+#frq(db_proc19$th_rinc)
+#frq(db_proc19$tw_rinc)
+#frq(db_proc19$us_rinc)
+#frq(db_proc19$ve_rinc)
+#frq(db_proc19$za_rinc)
+
+# ntile function without NAs
+ntile_zero_na <- function(x, n = 10) {
+  out   <- rep(NA_real_, length(x))
+  is_na <- is.na(x)
+  is0   <- !is_na & x == 0
+  pos   <- !is_na & x > 0
+  out[is0] <- 0
+  if (any(pos)) out[pos] <- ntile(x[pos], n)
+  out
+}
+
+db_proc19 <- db_proc19 %>% 
+  mutate_at(vars(5:34), ~ as.numeric(.)) %>% 
+ mutate_at(vars(5:34), funs(car::recode(. ,"-9 = NA; -8 = NA; -7 = NA; -2 = NA"))) %>% 
+  mutate(
+    income_personal = do.call(coalesce, across(5:34)),
+    income_decil    = ntile_zero_na(income_personal, 10)
+  )
+
+db_proc19 %>% 
+  mutate(n_non_na = rowSums(!is.na(pick(5:34)))) %>% 
+  count(n_non_na)
+frq(db_proc19$income_decil)
+```
+
+### Subjective social status
+```{r}
+frq(db_proc19$ess)
+db_proc19$ess <- set_na(db_proc19$ess, na = c(-8,-9), drop.levels = F)
+db_proc19$ess <- as.numeric(db_proc19$ess)
+frq(db_proc19$ess)
+```
+
+### Meritocratic variables
+```{r}
+frq(db_proc19$merit_effort)
+
+db_proc19 <- db_proc19 %>% 
+  mutate(
+    across(
+      .cols = c(merit_effort),
+      .fns = ~ set_na(., na = c(-8,-9), drop.levels = F)
+    )
+  ) # ok
+
+db_proc19$merit_effort <- sjmisc::rec(db_proc19$merit_effort,rec = "rev")
+
+frq(db_proc19$merit_effort)
+```
+
+### Non-meritocratic variables
+```{r}
+frq(db_proc19$nmerit_wealthy_fam)
+frq(db_proc19$nmerit_contacts)
+frq(db_proc19$nmerit_educated_parents)
+frq(db_proc19$nmerit_political_connection)
+frq(db_proc19$nmerit_race)
+frq(db_proc19$nmerit_gender)
+
+db_proc19 <- db_proc19 %>% 
+  mutate(
+    across(
+      .cols = c(nmerit_wealthy_fam, nmerit_contacts, nmerit_educated_parents,
+                nmerit_political_connection, nmerit_race, nmerit_gender),
+      .fns = ~ set_na(., na = c(-8,-9), drop.levels = F)
+    )
+  ) # ok
+
+db_proc19$nmerit_wealthy_fam <- sjmisc::rec(db_proc19$nmerit_wealthy_fam,rec = "rev")
+db_proc19$nmerit_contacts <- sjmisc::rec(db_proc19$nmerit_contacts,rec = "rev")
+db_proc19$nmerit_educated_parents <- sjmisc::rec(db_proc19$nmerit_educated_parents,rec = "rev")
+db_proc19$nmerit_political_connection <- sjmisc::rec(db_proc19$nmerit_political_connection,rec = "rev")
+db_proc19$nmerit_race <- sjmisc::rec(db_proc19$nmerit_race,rec = "rev")
+db_proc19$nmerit_gender <- sjmisc::rec(db_proc19$nmerit_gender,rec = "rev")
+
+frq(db_proc19$nmerit_wealthy_fam)
+frq(db_proc19$nmerit_contacts)
+frq(db_proc19$nmerit_educated_parents)
+frq(db_proc19$nmerit_political_connection)
+frq(db_proc19$nmerit_race)
+frq(db_proc19$nmerit_gender)
+
+```
+
+### Market justice in education
+```{r}
+frq(db_proc19$just_educ)
+db_proc19$just_educ <- set_na(db_proc19$just_educ, na = c(-8,-9), drop.levels = F) 
+db_proc19$just_educ <- sjmisc::rec(db_proc19$just_educ,rec = "rev")
+frq(db_proc19$just_educ)
+
+```
+
+## Missing values
+
+```{r}
+#| collapse: false
+
+db_proc19 <- db_proc19 %>% 
+  select(year, country, iso_country, sex, age, marital, educ, educ_dic, income_decil, ess, just_educ, merit_effort, nmerit_wealthy_fam, nmerit_contacts, nmerit_educated_parents, nmerit_political_connection, nmerit_race, nmerit_gender, weight)
+
+colSums(is.na(db_proc19))
+n_miss(db_proc19)
+prop_miss(db_proc19)*100
+miss_var_summary(db_proc19)
+vis_miss(db_proc19, warn_large_data = F) + theme(axis.text.x = element_text(angle=80))
+```
+
+## Save
+
+```{r}
+save(db_proc19, file = here("input/data/proc/db_proc19.RData"))
+```
+
+# Final data
+
+## Merge ISSP
+
+```{r}
+#| warning: false
+#| message: false
+dfs_no_labels <- map(list(db_proc99, db_proc09, db_proc19), remove_all_labels)
+
+names(dfs_no_labels) <- c("db_proc99", "db_proc09", "db_proc19")
+list2env(dfs_no_labels, envir = .GlobalEnv)
+
+db_proc <- bind_rows(
+  `1999` = db_proc99,
+  `2009` = db_proc09,
+  `2019` = db_proc19,
+  .id = "source_year"
+) %>% 
+  select(-source_year)
+
+db_proc <- tibble::rowid_to_column(db_proc, "id_subject")
+
+head(db_proc)
+```
+
+
+## Main variables per country and wave
+
+```{r}
+#| label: tbl-vars
+#| tbl-cap: "Missing values percent per variable by country-wave"
+#| tbl-cap-location: top
+#| results: asis
+#| echo: false
+#| warning: false
+
+db_proc$wave <- as.factor(db_proc$year)
+db_proc$country_wave <- do.call(paste, c(db_proc[c("iso_country", "wave")], sep = "_"))
+
+tab <- db_proc %>%
+  select(country_wave, just_educ, starts_with("merit"), starts_with("nmerit")) %>%
+  group_by(country_wave) %>%
+  summarise(
+    across(
+      everything(),                     
+      list(
+        n_complete = ~sum(!is.na(.)),
+        n_na       = ~sum(is.na(.)),
+        n_total    = ~length(.),
+        pct_na     = ~mean(is.na(.)) * 100
+      ),
+      .names = "{.col}_{.fn}"
+    ),
+    .groups = "drop"
+  ) %>% 
+  select(country_wave, ends_with("pct_na")) %>% 
+  mutate_if(is.numeric, ~ round(.,2)) %>% 
+  rename_with(~str_remove(., "_pct_na"))
+
+num_cols <- setdiff(names(tab), "country_wave")
+
+tab_fmt <- tab %>%
+  mutate(across(
+    all_of(num_cols),
+    ~ ifelse(
+      is.na(.x), "",  # opcional: celdas NA como vacío en la salida
+      ifelse(
+        .x == 100,
+        kableExtra::cell_spec(sprintf("%.2f", .x), "html", color = "white", background = "darkred"),
+        sprintf("%.2f", .x)
+      )
+    )
+  ))
+
+kableExtra::kable(tab_fmt,
+                  format = "html",
+                    booktabs= T, 
+                    escape = F, 
+                    align = 'c') %>%
+  kableExtra::kable_styling(bootstrap_options = c("striped", "hover", "condensed", "responsive", full_width = FALSE))
+
+```
+
+
+## Level 2 variables
+
+## Labels
+
+
